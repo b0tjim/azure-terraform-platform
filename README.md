@@ -102,10 +102,13 @@ done
 # 4. Permissions. Owner (or Contributor + User Access Administrator) is needed because the
 #    key-vault module creates role assignments. Scope it to the subscription or a dedicated one.
 az role assignment create --assignee "$APP_ID" --role Owner --scope "/subscriptions/$SUB"
-# Reading/writing state with Entra auth is not used; the backend uses the same identity:
+# Owner covers managing resources, not reading blobs, so state access needs its own data role:
 az role assignment create --assignee "$APP_ID" --role "Storage Blob Data Contributor" \
   --scope "/subscriptions/$SUB/resourceGroups/rg-bakery-tfstate"
 ```
+
+The app image must exist and be pullable first: push the `v0.1.0` tag in bakery-orders-api (it publishes
+image tag `0.1.0`), then set the GHCR package to **public**, because no registry login is configured here.
 
 Then in the GitHub repo:
 
@@ -120,8 +123,8 @@ Then in the GitHub repo:
 
 ## Rough monthly cost estimate
 
-Ballpark pay-as-you-go prices for `eastus2`, USD, checked against the Azure pricing pages from
-memory rather than the pricing calculator, so treat them as +/- 30%. Check the
+Ballpark pay-as-you-go prices for `eastus2`, USD. They are estimates that were not checked against
+the pricing calculator, so treat them as +/- 30%. Check the
 [Azure pricing calculator](https://azure.microsoft.com/pricing/calculator/) before deploying.
 
 | Item | dev | prod |

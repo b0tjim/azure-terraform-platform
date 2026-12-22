@@ -7,9 +7,9 @@ what the alternative would have been.
 
 ## The big picture
 
-[bakery-orders-api](https://github.com/b0tjim/bakery-orders-api) already
-produces a container image on GHCR and reads its database from one
-`DATABASE_URL` environment variable. This repo answers the next question:
+[bakery-orders-api](https://github.com/b0tjim/bakery-orders-api) has
+a workflow that publishes a container image to GHCR on version tags, and it
+reads its database from one `DATABASE_URL` environment variable. This repo answers the next question:
 *how would that image run in the cloud, reproducibly, without anyone clicking
 around a portal?*
 
@@ -39,7 +39,8 @@ someone supplies the IDs. The README says this up front.
 `.terraform/` (downloaded providers, hundreds of MB), `*.tfstate*` (state can
 contain secrets in plain text), saved plan files, override files, and
 `*.auto.tfvars`/`secrets.tfvars` for local secret values. `envs/*.tfvars` are
-committed on purpose because they only hold sizes, never secrets. Committing state is one of the classic Terraform mistakes.
+committed on purpose because they only hold sizes, never secrets. Committing state is one of the classic
+Terraform mistakes.
 
 ## Step 2: Root config (`versions.tf`, `providers.tf`, `variables.tf`, `outputs.tf`)
 
@@ -48,7 +49,9 @@ declares the inputs (`environment`, `location`, `image`, `image_tag`, sizing).
 
 **Why:**
 - **Version pins** stop a new provider major version from silently changing
-  behaviour. `~> 4.0` means "any 4.x, never 5.0".
+  behaviour. `~> 4.0` means "any 4.x, never 5.0". The key-vault module asks for
+  `~> 4.42` because its `rbac_authorization_enabled` argument first appeared
+  there; Terraform picks a version that satisfies every module.
 - **Splitting into files by purpose** is the standard Terraform convention;
   Terraform reads every `.tf` file in the folder as one config anyway.
 - **`environment` has a `validation` block** allowing only `dev` or `prod`, so
@@ -77,8 +80,18 @@ the usual answer. It enforces TLS 1.2 and blocks public blob access, and
 derives a stable name suffix from the subscription ID because storage account
 names are globally unique.
 
-**`use_oidc = true`:** the backend logs in with the same short-lived OIDC
-identity as the provider, so there is no storage access key anywhere.
+**`use_oidc = true` and `use_azuread_auth = true`:** the first makes the backend
+log in with the same short-lived OIDC identity as the provider. The second makes
+it read and write the state blob *as that identity*. The first version of this
+repo only had `use_oidc`, and I assumed that meant no storage key was involved.
+It doesn't: by default the backend uses its login to look up the account's
+access key, then uses the key. The identity therefore needs the
+`Storage Blob Data Contributor` role, which the README setup grants.
+
+**Management plane vs data plane:** Azure splits "manage the storage account"
+from "read and write what's inside it", and `Owner` only covers the first. That
+is why the script creates the container with `az storage container-rm` (a
+management call) and why the state role above is separate.
 
 ## Steps 4-5: `resource-group` and `log-analytics` modules
 
@@ -88,15 +101,15 @@ identity as the provider, so there is no storage access key anywhere.
 
 **Why modules for something this small:** consistency. Every module takes the
 same `project`, `environment`, `location`, `tags` inputs and builds names the
-same way, so the root `main.tf` reads like a list of components. It is also
-what the job description means by "reusable modules".
+same way, so the root `main.tf` reads like a list of components. dev and
+prod also reuse the same modules with different inputs.
 
 **Why tags:** `main.tf` merges `project`, `environment` and
 `managed_by = terraform` into every resource. In a real bill, tags are how you
 answer "what does dev cost?" and "who created this?".
 
-**Log Analytics `PerGB2018`:** the only current SKU; the first 5 GB a month
-are free, which covers a demo.
+**Log Analytics `PerGB2018`:** the normal pay-as-you-go SKU; the first 5 GB a
+month are free, which covers a demo.
 
 ## Step 6: `postgres` module
 
@@ -108,7 +121,14 @@ is retired). The burstable `B_Standard_B1ms` SKU is the cheapest usable size.
 
 **The firewall rule:** `0.0.0.0`-`0.0.0.0` is Azure's special value meaning
 "allow traffic from Azure services". It is needed because the Container App
-has no fixed outbound IP on the consumption plan.
+has no fixed outbound IP on the consumption plan. The catch is that it means
+*any* Azure customer's services, not only mine, so the 32-character random
+password and TLS are what really protect the database.
+
+**Name suffix:** the server name becomes a public DNS name
+(`<name>.postgres.database.azure.com`), so it must be unique across all of Azure.
+It uses the same random suffix as Key Vault. The first version was a plain
+`psql-bakery-dev`, which `validate` can't object to but Azure could.
 
 **The honest trade-off:** this is *public network access + firewall*, not a
 private VNet. It is marked in the code with
@@ -131,8 +151,9 @@ else, and is Microsoft's recommended default.
 **Why a role assignment for the deployer:** with RBAC, *even the identity
 running Terraform* can't write secrets until it has
 `Key Vault Secrets Officer`. The `depends_on` makes Terraform create that role
-first; role assignments take a moment to propagate, and a race here is a
-common first-apply failure.
+first; role assignments also take a moment to propagate, which ordering alone
+can't fix, so a 403 here on the first apply is possible. Running apply again
+continues where it stopped.
 
 **Why the password is generated by Terraform (`random_password`):** no human
 ever types or sees it. `special = false` because characters like `@` and `/`
@@ -175,7 +196,8 @@ granted access first, which the `depends_on` enforces.
 **Other choices:**
 - `target_port = 8000` matches uvicorn in the bakery image.
 - The **liveness probe hits `/health`**, the endpoint built in bakery-orders-api
-  step 2 for exactly this reason.
+  step 2 for exactly this reason. It only says the process is up; it doesn't
+  check the database.
 - `revision_mode = "Single"`: one live version at a time, simplest to reason
   about. Multiple revisions are for blue/green or canary splits.
 - 0.25 vCPU / 0.5 GiB is the smallest allowed size.
@@ -204,6 +226,11 @@ path, two input files. Diffing the two files shows every difference between
 environments. Copy-pasted `dev/` and `prod/` folders drift apart; workspaces
 hide which environment you are in. Separate state keys keep them isolated.
 
+**Why the image tag is `0.1.0` and not `v0.1.0`:** the git tag has a `v`, but the
+release workflow's `type=semver,pattern={{version}}` strips it. This repo used
+`v0.1.0` at first, an image tag that would never have existed. Nothing in CI could
+catch that, because no offline check asks GHCR whether an image is real.
+
 ## Step 12: CI `fmt` and `validate`
 
 **What:** `.github/workflows/ci.yml` runs `terraform fmt -check -recursive`,
@@ -218,7 +245,7 @@ is what keeps this repo green without a subscription.
 **What:** tflint with the `terraform` recommended preset and the `azurerm`
 ruleset (`.tflint.hcl`), run recursively over modules.
 
-**Why:** `validate` only checks syntax and types. tflint catches things like
+**Why:** `validate` checks syntax, types and references. tflint catches things like
 invalid VM/SKU names, unused variables and missing version constraints.
 
 **The fix commit (`9659c36`):** tflint immediately flagged that each module
@@ -255,8 +282,8 @@ variables (`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
 *failed*. These are **variables, not secrets**: they are IDs, useless
 without the federated trust.
 
-**Fork PRs are skipped in `plan.yml`:** GitHub never gives fork PRs an OIDC
-token or repo variables, so running would just fail.
+**Fork PRs are skipped in `plan.yml`:** GitHub doesn't let a fork PR request
+an OIDC token, so the login would just fail.
 
 **Apply is gated by the `production` environment:** configuring *required
 reviewers* on that environment makes the job pause until a human clicks
@@ -298,11 +325,12 @@ git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
 | Left out | Why | Production answer |
 |---|---|---|
 | VNet + private endpoints | Extra cost and complexity | Put Postgres and Key Vault on private endpoints, app in a VNet-integrated environment |
-| Running DB migrations on deploy | Out of scope for infra | An init container or a Container Apps *job* running `alembic upgrade head` |
+| Running DB migrations on deploy | Not built yet. The image only starts the API, so a fresh deploy has no tables: `/health` is green but `/orders` returns 500 | A Container Apps *job* running `alembic upgrade head` before the new revision |
 | Custom domain + certificate | Needs a domain | `azurerm_container_app_custom_domain` with a managed cert |
 | Saved plan artifact between plan and apply | Readability | Upload `tfplan` in plan, download and apply it after approval |
-| Secret rotation | Manual here | Rotate in Key Vault; Container Apps picks up new secret versions on restart |
-| A real `plan`/`apply` | No subscription | Everything is in place: set the four variables and run |
+| Secret rotation | Manual here | `terraform apply -replace=random_password.db` changes the server and Key Vault together. The secret reference has no version, so Container Apps picks up the new value by itself within about 30 minutes; until then new connections fail |
+| A real `plan`/`apply` | No subscription | Publish the image (public package), follow the README's OIDC setup, set the four variables, run |
+| A committed `.terraform.lock.hcl` | Never added | Run `terraform providers lock` for Linux, macOS and Windows and commit it, so everyone gets the exact same provider build |
 
 ## Likely interview questions
 
@@ -312,17 +340,44 @@ transfers.
 
 **"Where are the secrets?"** The DB password is generated by Terraform, lives
 in Key Vault and in remote state (which is why state is in a private storage
-account). The app reads it through a managed identity. GitHub holds no
-secrets at all thanks to OIDC.
+account). The app reads it through a managed identity. GitHub stores no
+Azure credentials at all thanks to OIDC.
 
 **"What happens if two people run apply at once?"** The azurerm backend
-takes a blob lease on the state file, so the second run waits/fails on the
-lock instead of corrupting state.
+takes a blob lease on the state file, so the second run fails straight away with
+a lock error (or waits, if you pass `-lock-timeout`) instead of corrupting state.
 
 **"How would you add a staging environment?"** Add `"staging"` to the
-`environment` validation, create `envs/staging.tfvars`, and use state key
-`bakery-staging.tfstate`. No module changes.
+`environment` validation and to the choice list in both workflows, and create
+`envs/staging.tfvars`. The state key becomes `bakery-staging.tfstate` by itself.
+No module changes. (I'd check name limits: `kv-bakery-staging-` plus 6 characters
+is exactly Key Vault's maximum of 24.)
 
 **"Has this been deployed?"** No, and the README says so. It passes
 `validate`, tflint and checkov in CI, and the plan/apply workflows are ready
 to run once a subscription and federated identity are set up.
+
+**"Could someone get around the approval gate?"** Yes, and it's the first thing I'd
+fix for a team. Plan and apply share one identity with `Owner`, and the
+`pull_request` credential trusts any PR from a branch in this repo. Someone with
+write access could edit `plan.yml` in a PR to run `terraform apply`, and no
+approval would be asked. The fix is two identities: one for plan that can only
+read, and one for apply that trusts only `environment:production`, with that
+environment limited to the `main` branch.
+
+**"CI was green. How were there still bugs?"** Because `validate`, tflint and
+checkov only read the code; they never talk to Azure. Reviewing the repo later
+turned up four problems they couldn't see: an image tag that wouldn't exist, a
+server name that might be taken, state access that fell back to a storage key,
+and a bootstrap step that `Owner` isn't allowed to do. A real `plan` and `apply`
+in a throwaway subscription is the only complete test, so I'd still expect a
+surprise or two on the first one.
+
+**"What does scale to zero cost you?"** The first request after an idle period
+waits for a container to start. That's fine for dev. Prod keeps two replicas, so
+there is no wait and one can fail without an outage.
+
+**"What happens if someone changes something in the portal?"** That's drift. The
+next `plan` shows the difference and `apply` puts it back. Nothing here looks for
+drift on a schedule; a nightly `terraform plan -detailed-exitcode` would, since it
+exits with 2 when something differs.
