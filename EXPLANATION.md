@@ -101,7 +101,7 @@ management call) and why the state role above is separate.
 
 **Why modules for something this small:** consistency. Every module takes the
 same `project`, `environment`, `location`, `tags` inputs and builds names the
-same way, so the root `main.tf` reads like a list of components. dev and
+same way, so the root `main.tf` reads like a list of components. Dev and
 prod also reuse the same modules with different inputs.
 
 **Why tags:** `main.tf` merges `project`, `environment` and
