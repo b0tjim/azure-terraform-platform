@@ -8,6 +8,11 @@ variable "environment" {
   type        = string
 }
 
+variable "name_suffix" {
+  description = "Short unique suffix. Server names are global (they become a public DNS name)."
+  type        = string
+}
+
 variable "resource_group_name" {
   description = "Resource group to create the server in."
   type        = string

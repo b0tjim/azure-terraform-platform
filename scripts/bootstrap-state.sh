@@ -14,7 +14,8 @@ CONTAINER="tfstate"
 az group create --name "$RG" --location "$LOCATION" --output none
 az storage account create --name "$SA" --resource-group "$RG" --location "$LOCATION" \
   --sku Standard_LRS --min-tls-version TLS1_2 --allow-blob-public-access false --output none
-az storage container create --name "$CONTAINER" --account-name "$SA" --auth-mode login --output none
+# container-rm goes through the management API: "Owner" alone can't create containers through the data API.
+az storage container-rm create --name "$CONTAINER" --storage-account "$SA" --resource-group "$RG" --output none
 
 cat <<MSG
 State backend ready. Initialise Terraform with:

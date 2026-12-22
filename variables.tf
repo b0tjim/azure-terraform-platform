@@ -33,9 +33,9 @@ variable "image" {
 }
 
 variable "image_tag" {
-  description = "Image tag to deploy."
+  description = "Image tag to deploy. The release workflow drops the leading v: git tag v0.1.0 -> image 0.1.0."
   type        = string
-  default     = "v0.1.0"
+  default     = "0.1.0"
 }
 
 variable "tags" {

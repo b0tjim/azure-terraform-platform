@@ -2,7 +2,7 @@ locals {
   tags = merge({ project = var.project, environment = var.environment, managed_by = "terraform" }, var.tags)
 }
 
-# Short suffix keeps the globally unique Key Vault name unique per deployment.
+# Key Vault and Postgres server names are global across Azure, so add a random suffix.
 resource "random_string" "suffix" {
   length  = 6
   upper   = false
@@ -36,6 +36,7 @@ module "postgres" {
   source                 = "./modules/postgres"
   project                = var.project
   environment            = var.environment
+  name_suffix            = random_string.suffix.result
   resource_group_name    = module.resource_group.name
   location               = module.resource_group.location
   sku_name               = var.postgres_sku_name

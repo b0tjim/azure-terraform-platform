@@ -1,5 +1,5 @@
 resource "azurerm_postgresql_flexible_server" "this" {
-  name                          = "psql-${var.project}-${var.environment}"
+  name                          = "psql-${var.project}-${var.environment}-${var.name_suffix}" # global DNS name
   resource_group_name           = var.resource_group_name
   location                      = var.location
   version                       = "16"
