@@ -139,3 +139,6 @@ the pricing calculator, so treat them as +/- 30%. Check the
 
 Biggest lever: the Postgres SKU. Run `terraform destroy -var-file=envs/dev.tfvars` when not using
 dev, and note a stopped Flexible Server still bills for storage.
+
+See [ROADMAP.md](ROADMAP.md) for the build steps and [EXPLANATION.md](EXPLANATION.md) for a
+step-by-step walkthrough of the design decisions.
